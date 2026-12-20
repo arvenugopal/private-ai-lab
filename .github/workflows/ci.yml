@@ -1,0 +1,93 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: unit tests (no GPU, fake Ollama)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev,chroma]"
+      - run: ruff check src tests && ruff format --check src tests
+      - run: pytest -q --cov=privatelab --cov-fail-under=90
+
+  chroma:
+    name: vector store against a real Chroma server
+    runs-on: ubuntu-latest
+    services:
+      chroma:
+        image: chromadb/chroma:1.5.9
+        ports: ["8000:8000"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev,chroma]"
+      - name: wait for chroma
+        run: |
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/api/v2/heartbeat && exit 0; sleep 2; done
+          exit 1
+      - run: pytest -q tests/test_chroma_live.py
+        env:
+          LAB_CHROMA_TEST_URL: http://127.0.0.1:8000
+
+  e2e:
+    name: end to end on a real model (qwen3:0.6b on CPU)
+    runs-on: ubuntu-latest
+    services:
+      ollama:
+        image: ollama/ollama:0.40.25
+        ports: ["11434:11434"]
+    env:
+      LAB_E2E: "1"
+      LAB_OLLAMA_URL: http://127.0.0.1:11434
+      LAB_CHAT_MODEL: qwen3:0.6b
+      LAB_EMBED_MODEL: nomic-embed-text
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]"
+      - name: pull models
+        run: |
+          for m in qwen3:0.6b nomic-embed-text; do
+            curl -sf http://127.0.0.1:11434/api/pull -d "{\"model\":\"$m\",\"stream\":false}"
+            echo
+          done
+      - run: lab doctor
+      - run: pytest -q -m e2e -rs tests/test_e2e_live.py
+      - run: lab bench --out results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-bench
+          path: results/
+
+  container:
+    name: container image and compose files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config -q
+      - run: docker compose -f docker-compose.yml -f compose.gpu.yml config -q
+      - run: docker build -t private-ai-lab:ci .
+      - name: image starts and answers health
+        run: |
+          docker run -d --name lab -p 8080:8080 private-ai-lab:ci
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8080/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:8080/api/health | grep -q ollama_unreachable
+          docker rm -f lab

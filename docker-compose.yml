@@ -1,0 +1,27 @@
+# macOS: run Ollama natively (Metal GPU), then `docker compose up -d`.
+# Ports bind to 127.0.0.1 only: nothing is reachable from the network.
+services:
+  api:
+    build: .
+    image: private-ai-lab:local
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      LAB_OLLAMA_URL: ${LAB_OLLAMA_URL:-http://host.docker.internal:11434}
+      LAB_CHAT_MODEL: ${LAB_CHAT_MODEL:-qwen3:8b}
+      LAB_EMBED_MODEL: ${LAB_EMBED_MODEL:-nomic-embed-text}
+      LAB_VECTOR_BACKEND: ${LAB_VECTOR_BACKEND:-sqlite}
+      LAB_CHROMA_URL: http://chroma:8000
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["lab-data:/data"]
+    restart: unless-stopped
+
+  chroma:  # optional: docker compose --profile chroma up -d, with LAB_VECTOR_BACKEND=chroma
+    image: chromadb/chroma:1.5.9
+    profiles: ["chroma"]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["chroma-data:/data"]
+    restart: unless-stopped
+
+volumes:
+  lab-data:
+  chroma-data:

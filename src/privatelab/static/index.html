@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Private AI Lab</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --text:#e6e8ee; --muted:#9aa3b2; --accent:#5b9cff; --ok:#3fb950; --warn:#d29922; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f6f7f9; --panel:#fff; --line:#dde1e7; --text:#1b1f24; --muted:#5b6472; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  #status { color:var(--muted); font-size:13px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--warn); }
+  .dot.ok { background:var(--ok); }
+  main { display:grid; grid-template-columns: 260px 1fr; height: calc(100vh - 53px); }
+  aside { border-right:1px solid var(--line); padding:16px; overflow:auto; }
+  aside h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 8px; }
+  aside ul { list-style:none; padding:0; margin:8px 0 0; font-size:13px; }
+  aside li { padding:4px 0; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
+  aside li span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  section { display:flex; flex-direction:column; min-height:0; }
+  .modes { display:flex; gap:6px; padding:12px 20px 0; }
+  .modes button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer; }
+  .modes button.active { border-color:var(--accent); color:var(--accent); }
+  #log { flex:1; overflow:auto; padding:16px 20px; }
+  .msg { max-width: 820px; margin:0 0 14px; padding:10px 14px; border-radius:8px; background:var(--panel); border:1px solid var(--line); white-space:pre-wrap; }
+  .msg.user { border-color:var(--accent); }
+  .meta { color:var(--muted); font-size:12px; margin-top:6px; white-space:normal; }
+  .cite { font-size:12px; color:var(--muted); border-left:2px solid var(--line); padding-left:8px; margin-top:6px; white-space:normal; }
+  form { display:flex; gap:8px; padding:12px 20px 16px; border-top:1px solid var(--line); }
+  textarea { flex:1; resize:none; height:56px; padding:10px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--text); font:inherit; }
+  form button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:0 18px; cursor:pointer; }
+  input[type=file] { font-size:12px; color:var(--muted); width:100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Private AI Lab</h1>
+  <span id="status"><span class="dot"></span>checking…</span>
+</header>
+<main>
+  <aside>
+    <h2>Documents</h2>
+    <input id="files" type="file" multiple accept=".md,.txt,.pdf,.rst,.csv,.json,.yaml,.yml">
+    <ul id="docs"></ul>
+  </aside>
+  <section>
+    <div class="modes">
+      <button data-mode="chat" class="active">Chat</button>
+      <button data-mode="ask">Ask my documents</button>
+      <button data-mode="agent">Agent</button>
+    </div>
+    <div id="log"></div>
+    <form id="form">
+      <textarea id="input" placeholder="Ask something. Everything stays on this machine."></textarea>
+      <button type="submit">Send</button>
+    </form>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+let mode = "chat";
+const history = [];
+
+function add(role, text) {
+  const el = document.createElement("div");
+  el.className = "msg " + role;
+  el.textContent = text;
+  $("#log").appendChild(el);
+  $("#log").scrollTop = $("#log").scrollHeight;
+  return el;
+}
+function meta(el, text) {
+  const m = document.createElement("div"); m.className = "meta"; m.textContent = text; el.appendChild(m);
+}
+
+async function refreshStatus() {
+  try {
+    const h = await (await fetch("/api/health")).json();
+    const ok = h.status === "ok";
+    const gpu = (h.loaded || []).map(m => `${m.name} ${m.gpu_percent}% GPU`).join(", ");
+    $("#status").innerHTML = "";
+    const dot = document.createElement("span"); dot.className = "dot" + (ok ? " ok" : "");
+    $("#status").appendChild(dot);
+    $("#status").append(`${h.chat_model} · ${h.embed_model} · ${h.vector_backend} · ${h.chunks} chunks` +
+      (gpu ? ` · ${gpu}` : "") + (ok ? "" : ` · ${h.status}`));
+  } catch (e) { $("#status").textContent = "API not reachable"; }
+}
+
+async function refreshDocs() {
+  const d = await (await fetch("/api/documents")).json();
+  $("#docs").innerHTML = "";
+  for (const doc of d.documents) {
+    const li = document.createElement("li");
+    const name = document.createElement("span"); name.textContent = doc.source; name.title = doc.source;
+    const n = document.createElement("small"); n.textContent = doc.chunks;
+    li.append(name, n); $("#docs").appendChild(li);
+  }
+}
+
+$("#files").addEventListener("change", async (e) => {
+  const fd = new FormData();
+  for (const f of e.target.files) fd.append("files", f);
+  const el = add("assistant", "Indexing " + e.target.files.length + " file(s) on this machine…");
+  const r = await fetch("/api/documents", { method: "POST", body: fd });
+  const j = await r.json();
+  el.textContent = r.ok ? j.results.map(x => `${x.source}: ${x.status} (${x.chunks} chunks)`).join("\n") : (j.detail || "Upload failed");
+  e.target.value = ""; refreshDocs(); refreshStatus();
+});
+
+document.querySelectorAll(".modes button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".modes button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active"); mode = b.dataset.mode;
+}));
+
+$("#input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#form").requestSubmit(); }
+});
+
+$("#form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("#input").value.trim();
+  if (!text) return;
+  $("#input").value = "";
+  add("user", text);
+  const el = add("assistant", "…");
+  const t0 = performance.now();
+  try {
+    if (mode === "chat") {
+      history.push({ role: "user", content: text });
+      const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ messages: history.slice(-20) }) });
+      if (!r.ok) { el.textContent = (await r.json()).detail; history.pop(); return; }
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let out = "";
+      el.textContent = "";
+      for (;;) { const { value, done } = await reader.read(); if (done) break; out += dec.decode(value, { stream: true }); el.textContent = out; $("#log").scrollTop = $("#log").scrollHeight; }
+      history.push({ role: "assistant", content: out });
+      meta(el, `${((performance.now() - t0) / 1000).toFixed(1)} s · local`);
+    } else {
+      const r = await fetch("/api/" + mode, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: text }) });
+      const j = await r.json();
+      if (!r.ok) { el.textContent = j.detail || "Request failed"; return; }
+      el.textContent = j.answer;
+      if (mode === "ask") {
+        for (const c of j.citations) {
+          const d = document.createElement("div"); d.className = "cite";
+          d.textContent = `[${c.n}] ${c.source}${c.location ? " · " + c.location : ""} · score ${c.score}\n${c.excerpt}…`;
+          el.appendChild(d);
+        }
+        meta(el, `${j.seconds} s · ${j.retrieved} passages retrieved · ${j.tokens_per_second} tok/s`);
+      } else {
+        for (const s of j.steps) {
+          const d = document.createElement("div"); d.className = "cite";
+          d.textContent = `tool ${s.tool}(${JSON.stringify(s.arguments)}) → ${s.result.slice(0, 200)}`;
+          el.appendChild(d);
+        }
+        meta(el, `${((performance.now() - t0) / 1000).toFixed(1)} s · ${j.steps.length} tool call(s) · ${j.stopped}`);
+      }
+    }
+  } catch (err) { el.textContent = "Error: " + err; }
+});
+
+refreshStatus(); refreshDocs(); setInterval(refreshStatus, 15000);
+</script>
+</body>
+</html>
