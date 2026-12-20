@@ -46,7 +46,7 @@ def doctor(s: Settings) -> int:
         print(f"{flag}  {m['name']}: {m['gpu_percent']}% on GPU, {m['size_gb']} GB loaded")
         if m["gpu_percent"] < 100:
             print(
-                "      Part of the model is on CPU: close apps or use a smaller model (qwen3:4b)."
+                "      Part of the model is on CPU: close memory-heavy apps or pick a smaller size."
             )
     return 0
 
